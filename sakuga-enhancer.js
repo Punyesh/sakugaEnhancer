@@ -387,6 +387,10 @@
     'border:1px solid ' + C.line + ';font-size:11px;color:' + C.text + ';}',
     '.sk-xc-track .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
     '.sk-xc-cap{margin:0 0 0 116px;font-size:11px;color:' + C.dim + ';}',
+    '.sk-xc-listctl{display:flex;align-items:center;gap:6px;min-width:0;max-width:72%;}',
+    '.sk-xc-listctl .sk-select{min-width:0;max-width:170px;}',
+    '#xc-localmsg{margin:0;padding:6px 12px;border-bottom:1px solid ' + C.line + ';}',
+    '.sk-xc-list.is-dragover{outline:1px dashed ' + C.amber + ';outline-offset:-4px;}',
     '.sk-xc-cap:empty{display:none;}',
     '.sk-xc-listhead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;',
     'border-bottom:1px solid ' + C.line + ';font-size:12px;color:' + C.text + ';}',
@@ -3411,7 +3415,20 @@
     render();
   }
 
+  // A local file (see 26-local-clips) has no post page, votes, tags or comments — just the player.
+  function buildLocalMediaShell(p) {
+    var box = document.createElement('div');
+    box.className = 'sk-media-box';
+    box.innerHTML =
+      '<div class="sk-media-top"><span class="sk-xc-title">' + esc(p.localName) + '</span>' +
+        '<span class="sk-media-close" id="sk-media-close" style="margin-left:auto" title="close">&times;</span></div>';
+    var modal = mountModal(box);
+    box.querySelector('#sk-media-close').onclick = modal.close;
+    return box;
+  }
+
   function buildMediaShell(p) {
+    if (p.local) return buildLocalMediaShell(p);
     var box = document.createElement('div');
     box.className = 'sk-media-box';
     box.innerHTML =
@@ -3594,6 +3611,7 @@
     // since stream-copy can only cut on keyframe boundaries and frame-accurate
     // trimming needs an actual decode/re-encode of the range. (ffmpeg.wasm has
     // no clean mid-job cancel: closing the window mid-trim lets it finish silently.)
+    var dlBase = p.local ? p.localName : 'sakuga_' + p.id;
     buildTrimDownloadPanel(box, vid, {
       caption: onGridPick
         ? 'use the frame controls above to find a start/end point, mark them below, then Use This Range to send it back to the grid clip.'
@@ -3607,12 +3625,13 @@
       trimTitleOn: 'trims to your marked range and downloads the result (takes a moment)',
       sourceExt: p.file_ext,
       readBuffer: function () { return fetch(p.file_url).then(function (r) { return r.arrayBuffer(); }); },
-      downloadOriginal: function () { triggerDownload(p.file_url, 'sakuga_' + p.id + '.' + (p.file_ext || 'webm')); },
-      fullName: function (ext) { return 'sakuga_' + p.id + '.' + ext; },
-      trimName: function (ext) { return 'sakuga_' + p.id + '_trim.' + ext; },
+      downloadOriginal: function () { triggerDownload(p.file_url, dlBase + '.' + (p.file_ext || 'webm')); },
+      fullName: function (ext) { return dlBase + '.' + ext; },
+      trimName: function (ext) { return dlBase + '_trim.' + ext; },
       onGridPick: onGridPick
     });
 
+    if (p.local) return;
     addTagsSection(box, p);
     addCommentsSection(box, p);
   }
@@ -4753,6 +4772,79 @@
     });
   }
 
+  // =====================================================================
+  // Local clips — video files picked from the person's own computer, used
+  // in the export composer next to booru clips.
+  //
+  // The exporter already treats every clip as a post: it fetches
+  // post.file_url, probes its duration, shows post.preview_url as the
+  // thumbnail and reads post.file_ext for ffmpeg's input name. A picked file
+  // is wrapped as a post with a temporary blob: URL in file_url, so trimming,
+  // ordering, labels and the layout all work unchanged. Nothing is stored:
+  // the files only live as long as the page does (pools hold booru post ids).
+  // =====================================================================
+  var LOCAL_MAX_BYTES = 500 * 1024 * 1024; // ffmpeg.wasm keeps every input in browser memory
+  var localClipSeq = 0;
+  var LOCAL_PLACEHOLDER = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="#242119"/>' +
+    '<path d="M68 30l28 15-28 15z" fill="#7a5a1e"/></svg>'
+  );
+
+  function isLocalVideoFile(f) {
+    return /^video\//.test(f.type || '') || /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(f.name || '');
+  }
+
+  function formatFileSize(bytes) {
+    if (bytes >= 1024 * 1024) return (Math.round(bytes / 104857.6) / 10) + ' MB';
+    return Math.max(1, Math.round(bytes / 1024)) + ' KB';
+  }
+
+  function makeLocalPost(file) {
+    var m = /\.([A-Za-z0-9]{1,5})$/.exec(file.name || '');
+    return {
+      id: 'local-' + (++localClipSeq),
+      local: true,
+      localName: (file.name || 'clip').replace(/\.[^.]*$/, ''),
+      localSize: file.size,
+      file_url: URL.createObjectURL(file),
+      file_ext: m ? m[1].toLowerCase() : 'mp4',
+      preview_url: LOCAL_PLACEHOLDER,
+      tags: '',
+      source: ''
+    };
+  }
+
+  // One small frame as the row's thumbnail. Calls done(dataUrl) or done(null)
+  // when the browser can't decode the file (some codecs/containers) — the
+  // placeholder stays, and the export itself doesn't depend on this.
+  function grabLocalPoster(post, done) {
+    var v = document.createElement('video');
+    var finished = false;
+    function finish(url) {
+      if (finished) return;
+      finished = true;
+      v.removeAttribute('src');
+      done(url);
+    }
+    v.muted = true;
+    v.preload = 'auto';
+    v.addEventListener('loadeddata', function () {
+      var t = isFinite(v.duration) && v.duration > 0 ? Math.min(0.2, v.duration / 2) : 0;
+      v.addEventListener('seeked', function () {
+        try {
+          var w = 160, h = Math.max(1, Math.round(w * (v.videoHeight || 9) / (v.videoWidth || 16)));
+          var c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          c.getContext('2d').drawImage(v, 0, 0, w, h);
+          finish(c.toDataURL('image/jpeg', 0.7));
+        } catch (e) { finish(null); }
+      });
+      v.currentTime = t;
+    });
+    v.addEventListener('error', function () { finish(null); });
+    setTimeout(function () { finish(null); }, 8000);
+    v.src = post.file_url;
+  }
   // ===========================================================================
   // Export Composer
   //
@@ -4828,8 +4920,12 @@
           '</div>' +
           '<div class="sk-xc-right">' +
             '<div class="sk-xc-listhead"><span>Clips <b id="xc-count"></b></span>' +
-              '<select class="sk-select" id="xc-add" style="max-width:55%"></select></div>' +
+              '<span class="sk-xc-listctl">' +
+                '<button class="sk-nav-btn" id="xc-addlocal" type="button" title="add video files from your computer (or drop them on the list)">+ Local clips</button>' +
+                '<select class="sk-select" id="xc-add"></select></span></div>' +
+            '<div class="sk-xc-cap" id="xc-localmsg" style="display:none"></div>' +
             '<div class="sk-xc-list" id="xc-list"></div>' +
+            '<input type="file" id="xc-localfile" accept="video/*,.mkv,.mov,.mp4,.m4v,.webm,.avi" multiple style="display:none">' +
           '</div>' +
         '</div>' +
         '<div class="sk-xc-foot">' +
@@ -5046,6 +5142,7 @@
 
     // ---------- clip list ----------
     function rowName(p) {
+      if (p.local) return p.localName;
       var names = clipAnimatorNames(p);
       if (names.length) return names.join(', ');
       return safeFilter((p.tags || '').split(/\s+/), function (t) { return !!t; }).slice(0, 3).join(' ') || ('post ' + p.id);
@@ -5056,6 +5153,14 @@
     // post number (the one thing that is unique).
     function rowSub(inst) {
       var p = inst.post, parts = [];
+      if (p.local) {
+        parts.push('Local file');
+        parts.push(formatFileSize(p.localSize));
+        var again = 0;
+        for (var li = 0; li < st.clips.length && st.clips[li] !== inst; li++) if (st.clips[li].post.id === p.id) again++;
+        if (again) parts.push('repeat');
+        return parts.join(' &middot; ');
+      }
       var shows = safeMap(
         safeFilter((p.tags || '').split(/\s+/), function (t) { return t && tagTypeMap && tagTypeMap[t] === 3; }),
         function (t) { return titleCase(t.replace(/_/g, ' ')); }
@@ -5202,6 +5307,54 @@
       var hit = safeFilter(videoPosts, function (p) { return String(p.id) === v; })[0];
       if (hit) { var inst = mk(hit); st.clips.push(inst); st.expanded = inst.instId; renderAll(); listEl.scrollTop = listEl.scrollHeight; }
     };
+
+    // ---------- local video files ----------
+    var localPosts = [];
+    var exported = false;
+    var localMsgTimer = null;
+    function localMsg(text) {
+      var el = $('#xc-localmsg');
+      el.textContent = text;
+      el.style.display = text ? '' : 'none';
+      clearTimeout(localMsgTimer);
+      if (text) localMsgTimer = setTimeout(function () { el.style.display = 'none'; }, 7000);
+    }
+    function addLocalClips(fileList) {
+      var added = 0, notVideo = 0, tooBig = 0;
+      for (var i = 0; i < fileList.length; i++) {
+        var f = fileList[i];
+        if (!isLocalVideoFile(f)) { notVideo++; continue; }
+        if (f.size > LOCAL_MAX_BYTES) { tooBig++; continue; }
+        var post = makeLocalPost(f);
+        localPosts.push(post);
+        st.clips.push(mk(post));
+        added++;
+        (function (po) {
+          grabLocalPoster(po, function (url) {
+            if (!url) return;
+            po.preview_url = url;
+            if (backdrop.parentNode) renderAll();
+          });
+        })(post);
+      }
+      var skipped = [];
+      if (notVideo) skipped.push(notVideo + ' not a video');
+      if (tooBig) skipped.push(tooBig + ' over ' + formatFileSize(LOCAL_MAX_BYTES));
+      localMsg(skipped.length ? 'Skipped ' + skipped.join(', ') + '.' : '');
+      if (added) { renderAll(); listEl.scrollTop = listEl.scrollHeight; }
+    }
+    var localInput = $('#xc-localfile');
+    $('#xc-addlocal').onclick = function () { localInput.click(); };
+    localInput.onchange = function (e) { addLocalClips(e.currentTarget.files); localInput.value = ''; };
+    function hasFiles(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') > -1; }
+    listEl.addEventListener('dragover', function (e) { if (hasFiles(e)) { e.preventDefault(); listEl.classList.add('is-dragover'); } });
+    listEl.addEventListener('dragleave', function () { listEl.classList.remove('is-dragover'); });
+    listEl.addEventListener('drop', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      listEl.classList.remove('is-dragover');
+      addLocalClips(e.dataTransfer.files);
+    });
 
     function moveClip(from, to) {
       var item = st.clips.splice(from, 1)[0];
@@ -5539,6 +5692,9 @@
       document.removeEventListener('pointerup', onDragEnd, true);
       document.removeEventListener('pointercancel', onDragEnd, true);
       if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+      // Local files stay readable after an export starts (it reads them later); if the window
+      // is simply cancelled, let the browser free them.
+      if (!exported) localPosts.forEach(function (po) { URL.revokeObjectURL(po.file_url); });
     }
     function onKey(e) {
       if (e.key !== 'Escape') return;
@@ -5573,6 +5729,7 @@
         musicLoop: st.musicLoop,
         labelPos: { fx: st.labelPos.fx, fy: st.labelPos.fy }
       };
+      exported = true;
       close();
       onStart(cfg);
     };
@@ -5611,7 +5768,7 @@
 
     view.querySelector('#sk-lp-export').onclick = function () {
       var videoPosts = safeFilter(pool.posts, function (p) { return isVideoFile(p.file_url); });
-      if (videoPosts.length < 2) { alert('need at least 2 video clips in this pool to export.'); return; }
+      if (videoPosts.length < 1) { alert('need at least 1 video clip in this pool to export — more can be added from your computer in the export window.'); return; }
       openExportComposer(pool, videoPosts, function (cfg) {
         var statusEl = view.querySelector('#sk-lp-export-status');
         statusEl.style.display = 'block';

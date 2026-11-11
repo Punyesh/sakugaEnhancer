@@ -24,7 +24,7 @@
 
     view.querySelector('#sk-lp-export').onclick = function () {
       var videoPosts = safeFilter(pool.posts, function (p) { return isVideoFile(p.file_url); });
-      if (videoPosts.length < 2) { alert('need at least 2 video clips in this pool to export.'); return; }
+      if (videoPosts.length < 1) { alert('need at least 1 video clip in this pool to export — more can be added from your computer in the export window.'); return; }
       openExportComposer(pool, videoPosts, function (cfg) {
         var statusEl = view.querySelector('#sk-lp-export-status');
         statusEl.style.display = 'block';

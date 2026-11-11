@@ -110,7 +110,20 @@
     render();
   }
 
+  // A local file (see 26-local-clips) has no post page, votes, tags or comments — just the player.
+  function buildLocalMediaShell(p) {
+    var box = document.createElement('div');
+    box.className = 'sk-media-box';
+    box.innerHTML =
+      '<div class="sk-media-top"><span class="sk-xc-title">' + esc(p.localName) + '</span>' +
+        '<span class="sk-media-close" id="sk-media-close" style="margin-left:auto" title="close">&times;</span></div>';
+    var modal = mountModal(box);
+    box.querySelector('#sk-media-close').onclick = modal.close;
+    return box;
+  }
+
   function buildMediaShell(p) {
+    if (p.local) return buildLocalMediaShell(p);
     var box = document.createElement('div');
     box.className = 'sk-media-box';
     box.innerHTML =
@@ -293,6 +306,7 @@
     // since stream-copy can only cut on keyframe boundaries and frame-accurate
     // trimming needs an actual decode/re-encode of the range. (ffmpeg.wasm has
     // no clean mid-job cancel: closing the window mid-trim lets it finish silently.)
+    var dlBase = p.local ? p.localName : 'sakuga_' + p.id;
     buildTrimDownloadPanel(box, vid, {
       caption: onGridPick
         ? 'use the frame controls above to find a start/end point, mark them below, then Use This Range to send it back to the grid clip.'
@@ -306,12 +320,13 @@
       trimTitleOn: 'trims to your marked range and downloads the result (takes a moment)',
       sourceExt: p.file_ext,
       readBuffer: function () { return fetch(p.file_url).then(function (r) { return r.arrayBuffer(); }); },
-      downloadOriginal: function () { triggerDownload(p.file_url, 'sakuga_' + p.id + '.' + (p.file_ext || 'webm')); },
-      fullName: function (ext) { return 'sakuga_' + p.id + '.' + ext; },
-      trimName: function (ext) { return 'sakuga_' + p.id + '_trim.' + ext; },
+      downloadOriginal: function () { triggerDownload(p.file_url, dlBase + '.' + (p.file_ext || 'webm')); },
+      fullName: function (ext) { return dlBase + '.' + ext; },
+      trimName: function (ext) { return dlBase + '_trim.' + ext; },
       onGridPick: onGridPick
     });
 
+    if (p.local) return;
     addTagsSection(box, p);
     addCommentsSection(box, p);
   }

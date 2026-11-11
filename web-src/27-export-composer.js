@@ -73,8 +73,12 @@
           '</div>' +
           '<div class="sk-xc-right">' +
             '<div class="sk-xc-listhead"><span>Clips <b id="xc-count"></b></span>' +
-              '<select class="sk-select" id="xc-add" style="max-width:55%"></select></div>' +
+              '<span class="sk-xc-listctl">' +
+                '<button class="sk-nav-btn" id="xc-addlocal" type="button" title="add video files from your computer (or drop them on the list)">+ Local clips</button>' +
+                '<select class="sk-select" id="xc-add"></select></span></div>' +
+            '<div class="sk-xc-cap" id="xc-localmsg" style="display:none"></div>' +
             '<div class="sk-xc-list" id="xc-list"></div>' +
+            '<input type="file" id="xc-localfile" accept="video/*,.mkv,.mov,.mp4,.m4v,.webm,.avi" multiple style="display:none">' +
           '</div>' +
         '</div>' +
         '<div class="sk-xc-foot">' +
@@ -291,6 +295,7 @@
 
     // ---------- clip list ----------
     function rowName(p) {
+      if (p.local) return p.localName;
       var names = clipAnimatorNames(p);
       if (names.length) return names.join(', ');
       return safeFilter((p.tags || '').split(/\s+/), function (t) { return !!t; }).slice(0, 3).join(' ') || ('post ' + p.id);
@@ -301,6 +306,14 @@
     // post number (the one thing that is unique).
     function rowSub(inst) {
       var p = inst.post, parts = [];
+      if (p.local) {
+        parts.push('Local file');
+        parts.push(formatFileSize(p.localSize));
+        var again = 0;
+        for (var li = 0; li < st.clips.length && st.clips[li] !== inst; li++) if (st.clips[li].post.id === p.id) again++;
+        if (again) parts.push('repeat');
+        return parts.join(' &middot; ');
+      }
       var shows = safeMap(
         safeFilter((p.tags || '').split(/\s+/), function (t) { return t && tagTypeMap && tagTypeMap[t] === 3; }),
         function (t) { return titleCase(t.replace(/_/g, ' ')); }
@@ -447,6 +460,54 @@
       var hit = safeFilter(videoPosts, function (p) { return String(p.id) === v; })[0];
       if (hit) { var inst = mk(hit); st.clips.push(inst); st.expanded = inst.instId; renderAll(); listEl.scrollTop = listEl.scrollHeight; }
     };
+
+    // ---------- local video files ----------
+    var localPosts = [];
+    var exported = false;
+    var localMsgTimer = null;
+    function localMsg(text) {
+      var el = $('#xc-localmsg');
+      el.textContent = text;
+      el.style.display = text ? '' : 'none';
+      clearTimeout(localMsgTimer);
+      if (text) localMsgTimer = setTimeout(function () { el.style.display = 'none'; }, 7000);
+    }
+    function addLocalClips(fileList) {
+      var added = 0, notVideo = 0, tooBig = 0;
+      for (var i = 0; i < fileList.length; i++) {
+        var f = fileList[i];
+        if (!isLocalVideoFile(f)) { notVideo++; continue; }
+        if (f.size > LOCAL_MAX_BYTES) { tooBig++; continue; }
+        var post = makeLocalPost(f);
+        localPosts.push(post);
+        st.clips.push(mk(post));
+        added++;
+        (function (po) {
+          grabLocalPoster(po, function (url) {
+            if (!url) return;
+            po.preview_url = url;
+            if (backdrop.parentNode) renderAll();
+          });
+        })(post);
+      }
+      var skipped = [];
+      if (notVideo) skipped.push(notVideo + ' not a video');
+      if (tooBig) skipped.push(tooBig + ' over ' + formatFileSize(LOCAL_MAX_BYTES));
+      localMsg(skipped.length ? 'Skipped ' + skipped.join(', ') + '.' : '');
+      if (added) { renderAll(); listEl.scrollTop = listEl.scrollHeight; }
+    }
+    var localInput = $('#xc-localfile');
+    $('#xc-addlocal').onclick = function () { localInput.click(); };
+    localInput.onchange = function (e) { addLocalClips(e.currentTarget.files); localInput.value = ''; };
+    function hasFiles(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') > -1; }
+    listEl.addEventListener('dragover', function (e) { if (hasFiles(e)) { e.preventDefault(); listEl.classList.add('is-dragover'); } });
+    listEl.addEventListener('dragleave', function () { listEl.classList.remove('is-dragover'); });
+    listEl.addEventListener('drop', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      listEl.classList.remove('is-dragover');
+      addLocalClips(e.dataTransfer.files);
+    });
 
     function moveClip(from, to) {
       var item = st.clips.splice(from, 1)[0];
@@ -784,6 +845,9 @@
       document.removeEventListener('pointerup', onDragEnd, true);
       document.removeEventListener('pointercancel', onDragEnd, true);
       if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+      // Local files stay readable after an export starts (it reads them later); if the window
+      // is simply cancelled, let the browser free them.
+      if (!exported) localPosts.forEach(function (po) { URL.revokeObjectURL(po.file_url); });
     }
     function onKey(e) {
       if (e.key !== 'Escape') return;
@@ -818,6 +882,7 @@
         musicLoop: st.musicLoop,
         labelPos: { fx: st.labelPos.fx, fy: st.labelPos.fy }
       };
+      exported = true;
       close();
       onStart(cfg);
     };
