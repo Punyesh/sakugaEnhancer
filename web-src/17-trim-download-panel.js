@@ -30,7 +30,8 @@
       '<span class="sk-trim-label" id="sk-trim-in">in: —</span>' +
       '<button class="sk-frame-btn" id="sk-mark-out" title="set the trim end to the current playhead position">Mark Out</button>' +
       '<span class="sk-trim-label" id="sk-trim-out">out: —</span>' +
-      '<button class="sk-frame-btn" id="sk-trim-clear" title="' + cfg.clearTitle + '">✕</button>';
+      '<button class="sk-frame-btn" id="sk-trim-clear" title="' + cfg.clearTitle + '">✕</button>' +
+      '<button class="sk-frame-btn" id="sk-play-range" disabled title="mark a range first — then watch just that range on a loop">▶ Play range</button>';
     box.appendChild(trimRow);
 
     var accuracyRow = document.createElement('div');
@@ -62,17 +63,53 @@
     var dlTrimBtn = actionRow.querySelector('#sk-dl-trim');
     var useRangeBtn = actionRow.querySelector('#sk-use-range');
     var accurateCheckbox = accuracyRow.querySelector('#sk-accurate-trim');
+    var playRangeBtn = trimRow.querySelector('#sk-play-range');
+
+    // Watch just the marked range, looping, so a cut can be judged before it's used. Checked every
+    // frame rather than on timeupdate (which only fires a few times a second) so the loop lands on the out frame.
+    var rangeRaf = 0;
+    function stopRange() {
+      if (rangeRaf) cancelAnimationFrame(rangeRaf);
+      rangeRaf = 0;
+      playRangeBtn.textContent = '▶ Play range';
+    }
+    function rangeTick() {
+      if (inTime === null || outTime === null || outTime <= inTime) { stopRange(); return; }
+      if (vid.currentTime >= outTime - 0.001 || vid.currentTime < inTime - 0.05) vid.currentTime = inTime;
+      rangeRaf = requestAnimationFrame(rangeTick);
+    }
+    playRangeBtn.onclick = function () {
+      if (rangeRaf) { stopRange(); vid.pause(); return; }
+      if (inTime === null || outTime === null || outTime <= inTime) return;
+      vid.currentTime = inTime;
+      vid.play();
+      playRangeBtn.textContent = '❚❚ Pause range';
+      rangeTick();
+    };
+    vid.addEventListener('pause', function () { if (rangeRaf) stopRange(); });
 
     function updateTrimBtn() {
       var hasTrim = inTime !== null && outTime !== null && outTime > inTime;
       dlTrimBtn.disabled = !hasTrim;
+      playRangeBtn.disabled = !hasTrim;
+      if (!hasTrim) stopRange();
       dlTrimBtn.title = hasTrim ? cfg.trimTitleOn : cfg.trimTitleOff;
       if (useRangeBtn) {
         useRangeBtn.disabled = !hasTrim;
         useRangeBtn.title = hasTrim ? 'use this marked range for the grid clip' : 'mark a range above first';
       }
     }
-    updateTrimBtn(); // initial state: no trim range yet
+    // Reopened on a clip that already has a range (the export composer passes it): show it, and park the
+    // playhead on its first frame, so the range can be reviewed, played or adjusted rather than redone.
+    if (cfg.initialRange && cfg.initialRange.end > cfg.initialRange.start) {
+      inTime = cfg.initialRange.start;
+      outTime = cfg.initialRange.end;
+      inLabel.textContent = 'in: ' + formatTimeFine(inTime);
+      outLabel.textContent = 'out: ' + formatTimeFine(outTime);
+      var parkAtIn = function () { try { vid.autoplay = false; vid.pause(); vid.currentTime = inTime; } catch (e) { /* non-fatal */ } };
+      if (vid.readyState >= 1) parkAtIn(); else vid.addEventListener('loadedmetadata', parkAtIn);
+    }
+    updateTrimBtn();
 
     if (useRangeBtn) {
       useRangeBtn.onclick = function () {
@@ -84,12 +121,12 @@
 
     trimRow.querySelector('#sk-mark-in').onclick = function () {
       inTime = vid.currentTime;
-      inLabel.textContent = 'in: ' + formatVideoTime(inTime);
+      inLabel.textContent = 'in: ' + formatTimeFine(inTime);
       updateTrimBtn();
     };
     trimRow.querySelector('#sk-mark-out').onclick = function () {
       outTime = vid.currentTime;
-      outLabel.textContent = 'out: ' + formatVideoTime(outTime);
+      outLabel.textContent = 'out: ' + formatTimeFine(outTime);
       updateTrimBtn();
     };
     trimRow.querySelector('#sk-trim-clear').onclick = function () {

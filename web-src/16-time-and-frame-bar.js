@@ -26,6 +26,14 @@
   // Fractional-second display for the frame bar/trim labels — distinct from
   // formatTimeInput above, which is whole-second and meant for editable text
   // fields, not a live-updating playhead display.
+  // Millisecond-precise form of the same thing, m:ss.mmm — what trim fields and marks show so a range
+  // picked on an exact frame keeps that frame (the value round-trips through parseTimeInput).
+  function formatTimeFine(seconds) {
+    if (seconds == null || isNaN(seconds)) return '';
+    var m = Math.floor(seconds / 60);
+    var s = seconds - m * 60;
+    return m + ':' + (s < 10 ? '0' : '') + s.toFixed(3);
+  }
   function formatVideoTime(t) {
     var m = Math.floor(t / 60);
     var s = t - m * 60;

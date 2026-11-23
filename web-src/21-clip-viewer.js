@@ -283,7 +283,7 @@
     return box; // caller appends the actual <video> or <img>; can register box._onClose(fn) for cleanup
   }
 
-  function openVideoModal(p, onGridPick) {
+  function openVideoModal(p, onGridPick, initialRange) {
     var box = buildMediaShell(p);
     var vid = document.createElement('video');
     vid.controls = true;
@@ -323,7 +323,8 @@
       downloadOriginal: function () { triggerDownload(p.file_url, dlBase + '.' + (p.file_ext || 'webm')); },
       fullName: function (ext) { return dlBase + '.' + ext; },
       trimName: function (ext) { return dlBase + '_trim.' + ext; },
-      onGridPick: onGridPick
+      onGridPick: onGridPick,
+      initialRange: initialRange
     });
 
     if (p.local) return;

@@ -47,6 +47,11 @@
         '<div class="sk-xc-body">' +
           '<div class="sk-xc-left">' +
             '<div class="sk-xc-stage" id="xc-stage"><div class="sk-xc-canvas" id="xc-canvas"></div></div>' +
+            '<div class="sk-xc-player" id="xc-player">' +
+              '<button class="sk-nav-btn" id="xc-play" type="button" title="play the result as it will export (muted preview; Space also plays and pauses)">&#9654; Play preview</button>' +
+              '<div class="sk-xc-bar" id="xc-bar" title="click to jump"><i id="xc-barfill"></i></div>' +
+              '<span class="sk-xc-time" id="xc-time"></span>' +
+            '</div>' +
             '<div class="sk-xc-film" id="xc-film" style="display:none"></div>' +
             '<div class="sk-xc-hint" id="xc-hint"></div>' +
             '<div class="sk-xc-set">' +
@@ -83,13 +88,20 @@
         '</div>' +
         '<div class="sk-xc-foot">' +
           '<span class="sk-xc-sum" id="xc-sum"></span>' +
-          '<button class="sk-nav-btn" data-close type="button">Cancel</button>' +
+          '<button class="sk-xc-reset" id="xc-reset" type="button" title="forget the saved setup for this pool and begin again">Start over</button>' +
+          '<button class="sk-nav-btn" data-close type="button">Close</button>' +
           '<button class="sk-btn" id="xc-go" type="button">Export</button>' +
         '</div>' +
       '</div>';
   }
 
+  // The setup of each pool's last export window (order, trims, labels, layout, music, local clips), kept for
+  // as long as the page stays open, so closing the window or finishing an export and coming back picks up
+  // where it was left. "Start over" clears it.
+  var composerMemory = {};
+
   function openExportComposer(pool, videoPosts, onStart) {
+    var memKey = String(pool.id);
     var st = {
       format: 'grid',            // 'grid' | 'serial'
       orientation: 'landscape',
@@ -109,6 +121,35 @@
     var nextInst = 0;
     function mk(post) { return { post: post, instId: 'inst' + (nextInst++) }; }
     st.clips = safeMap(videoPosts.slice(0, MAX_GRID_CLIPS), mk);
+    var restored = false;
+    (function restoreMemory() {
+      var m = composerMemory[memKey];
+      if (!m) return;
+      var current = {};
+      videoPosts.forEach(function (p) { current[p.id] = p; });
+      var kept = [], have = {};
+      m.clips.forEach(function (c) {
+        var post = c.post.local ? c.post : current[c.post.id]; // booru clips: use the pool's own copy; skip ones since removed from it
+        if (!post) return;
+        kept.push({ post: post, instId: c.instId });
+        have[post.id] = true;
+      });
+      videoPosts.forEach(function (p) {
+        if (!have[p.id] && !m.known[p.id]) kept.push(mk(p)); // added to the pool since last time
+      });
+      if (kept.length < 1) return;
+      ['format', 'orientation', 'featured', 'loopMode', 'labelsOn', 'labelStyle', 'musicLoop'].forEach(function (k) { st[k] = m.st[k]; });
+      st.labelPos = { fx: m.st.labelPos.fx, fy: m.st.labelPos.fy };
+      st.musicFiles = m.st.musicFiles.slice();
+      st.clips = kept;
+      kept.forEach(function (c) {
+        if (m.st.trims[c.instId]) st.trims[c.instId] = m.st.trims[c.instId];
+        if (m.st.overrides[c.instId] != null) st.overrides[c.instId] = m.st.overrides[c.instId];
+      });
+      st.focus = kept[0].instId;
+      nextInst = m.nextInst;
+      restored = true;
+    })();
 
     var backdrop = document.createElement('div');
     backdrop.className = 'sk-media-backdrop';
@@ -144,9 +185,173 @@
           '<img src="' + esc(c.post.preview_url || '') + '" alt="" draggable="false"><span class="sk-xc-frn">' + (i + 1) + '</span></div>';
       }).join('');
     }
+    // ---------- live preview ----------
+    // Plays the result as it will be exported: every clip in its cell at once (Grid) or one after another
+    // (Back to back), each within its trim range, with the labels and layout on top. It runs the same
+    // timeline the export uses — in Grid mode the whole thing lasts as long as the longest clip, and shorter
+    // ones replay or hold their last frame per the setting — and loops. It's a muted preview: the browser
+    // plays the clips directly, so sync is close rather than frame-exact, but the cuts are the real ones.
+    var pv = { state: 'off', token: 0, raf: 0, t: 0, t0: 0, L: 0, spans: [], cum: [], jobs: [], idx: 0 };
+
+    function spanFor(inst) {
+      return clipDuration(inst.post).then(function (dur) {
+        var tr = st.trims[inst.instId];
+        var start = tr ? tr.start : 0;
+        var end = tr ? (dur > 0 ? Math.min(tr.end, dur) : tr.end) : dur;
+        if (!(end > start)) end = start + 0.1;
+        return { start: start, end: end, d: Math.max(0.1, end - start) };
+      });
+    }
+    function updatePlayerUI() {
+      var btn = $('#xc-play');
+      btn.innerHTML = pv.state === 'playing' ? '&#10074;&#10074; Pause' : '&#9654; Play preview';
+      $('#xc-player').style.display = st.clips.length ? 'flex' : 'none';
+      var L = pv.L || 0;
+      $('#xc-barfill').style.width = (L > 0 ? Math.min(100, pv.t / L * 100) : 0) + '%';
+      $('#xc-time').textContent = pv.state === 'off' ? '' : formatVideoTime(pv.t) + ' / ' + formatVideoTime(L);
+    }
+    function syncVideo(v, desired, play) {
+      if (v.readyState < 1) return;
+      if (!play) {
+        if (!v.paused) v.pause();
+        if (Math.abs(v.currentTime - desired) > 0.02) v.currentTime = desired;
+        return;
+      }
+      if (v.paused) { var pr = v.play(); if (pr && pr.catch) pr.catch(function () { /* autoplay refused: stays on the poster */ }); }
+      if (Math.abs(v.currentTime - desired) > 0.3) v.currentTime = desired;
+    }
+    // Put every video where the timeline says it should be at time t.
+    function driveVideos(t, playing) {
+      if (st.format === 'serial') {
+        var k = 0;
+        for (var i = 0; i < pv.spans.length; i++) if (t >= pv.cum[i]) k = i;
+        if (k !== pv.idx) { // next clip: rebuild the frame on it (this restarts the loop in attachPreview)
+          if (pv.raf) cancelAnimationFrame(pv.raf);
+          pv.raf = 0;
+          st.focus = st.clips[k].instId;
+          renderPreview();
+          return 'rebuilt';
+        }
+        var j = pv.jobs[0];
+        if (j) syncVideo(j.v, pv.spans[k].start + (t - pv.cum[k]), playing);
+        return;
+      }
+      pv.jobs.forEach(function (j) {
+        var sp = j.span;
+        var hold = st.loopMode === 'stop' && t >= sp.d;
+        var local = st.loopMode === 'stop' ? Math.min(t, sp.d) : t % sp.d;
+        syncVideo(j.v, hold ? Math.max(sp.start, sp.end - 0.04) : sp.start + local, playing && !hold);
+      });
+    }
+    function previewTick(now) {
+      pv.raf = 0;
+      if (pv.state !== 'playing') return;
+      var t = (now - pv.t0) / 1000;
+      if (t >= pv.L) { t = 0; pv.t0 = now; }
+      pv.t = t;
+      if (driveVideos(t, true) === 'rebuilt') return; // a new clip's frame is being built; it restarts the loop
+      if (pv.state !== 'playing') return;
+      updatePlayerUI();
+      if (!pv.raf) pv.raf = requestAnimationFrame(previewTick);
+    }
+    // Called after every canvas rebuild while a preview is on: bind the fresh <video> elements to their clips.
+    function attachPreview() {
+      var token = ++pv.token;
+      Promise.all(safeMap(st.clips, spanFor)).then(function (spans) {
+        if (token !== pv.token || pv.state === 'off' || !backdrop.parentNode) return;
+        pv.spans = spans;
+        pv.cum = [];
+        var total = 0, longest = 0;
+        spans.forEach(function (sp) { pv.cum.push(total); total += sp.d; if (sp.d > longest) longest = sp.d; });
+        pv.L = st.format === 'serial' ? total : longest;
+        var vids = canvasEl.querySelectorAll('video[data-v]');
+        pv.jobs = [];
+        if (st.format === 'serial') {
+          pv.idx = Math.max(0, st.clips.indexOf(focusInst()));
+          // choosing a different clip while playing jumps the timeline to it
+          if (pv.t < pv.cum[pv.idx] || pv.t >= pv.cum[pv.idx] + spans[pv.idx].d) pv.t = pv.cum[pv.idx];
+          if (vids[0]) pv.jobs.push({ v: vids[0], span: spans[pv.idx] });
+        } else {
+          if (pv.t >= pv.L) pv.t = 0;
+          for (var i = 0; i < vids.length && i < spans.length; i++) pv.jobs.push({ v: vids[i], span: spans[i] });
+        }
+        pv.jobs.forEach(function (j, i) {
+          var inst = st.format === 'serial' ? st.clips[pv.idx] : st.clips[i];
+          j.v.muted = true;
+          j.v.src = inst.post.file_url;
+        });
+        pv.t0 = performance.now() - pv.t * 1000;
+        if (pv.raf) cancelAnimationFrame(pv.raf);
+        pv.raf = 0;
+        var ready = 0;
+        function begin() {
+          if (token !== pv.token) return;
+          driveVideos(pv.t, pv.state === 'playing');
+          updatePlayerUI();
+          if (pv.state === 'playing' && !pv.raf) { pv.t0 = performance.now() - pv.t * 1000; pv.raf = requestAnimationFrame(previewTick); }
+        }
+        // start once the videos know their size/length, so the first seek lands
+        if (!pv.jobs.length) { begin(); return; }
+        pv.jobs.forEach(function (j) {
+          function one() { if (++ready === pv.jobs.length) begin(); }
+          if (j.v.readyState >= 1) one(); else { j.v.addEventListener('loadedmetadata', one); j.v.addEventListener('error', one); }
+        });
+      });
+    }
+    function stopPreview(noRender) {
+      var was = pv.state !== 'off';
+      pv.state = 'off';
+      pv.token++;
+      if (pv.raf) cancelAnimationFrame(pv.raf);
+      pv.raf = 0;
+      pv.jobs = [];
+      pv.t = 0;
+      if (backdrop.parentNode) updatePlayerUI();
+      if (was && !noRender && backdrop.parentNode) renderPreview();
+    }
+    function togglePreview() {
+      if (!st.clips.length) return;
+      if (pv.state === 'playing') {
+        pv.state = 'paused';
+        if (pv.raf) cancelAnimationFrame(pv.raf);
+        pv.raf = 0;
+        pv.jobs.forEach(function (j) { j.v.pause(); });
+        updatePlayerUI();
+        return;
+      }
+      var resume = pv.state === 'paused' && pv.jobs.length;
+      pv.state = 'playing';
+      if (resume) {
+        pv.t0 = performance.now() - pv.t * 1000;
+        driveVideos(pv.t, true);
+        updatePlayerUI();
+        if (!pv.raf) pv.raf = requestAnimationFrame(previewTick);
+      } else {
+        if (pv.t >= pv.L) pv.t = 0;
+        updatePlayerUI();
+        renderPreview();
+      }
+    }
+    $('#xc-play').onclick = togglePreview;
+    $('#xc-bar').onclick = function (e) {
+      if (pv.state === 'off' || !(pv.L > 0)) return;
+      var r = e.currentTarget.getBoundingClientRect();
+      pv.t = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * pv.L - 0.0001;
+      if (pv.t < 0) pv.t = 0;
+      pv.t0 = performance.now() - pv.t * 1000;
+      if (st.format === 'serial') {
+        var k = 0;
+        for (var i = 0; i < pv.cum.length; i++) if (pv.t >= pv.cum[i]) k = i;
+        if (k !== pv.idx) { st.focus = st.clips[k].instId; renderPreview(); return; }
+      }
+      driveVideos(pv.t, pv.state === 'playing');
+      updatePlayerUI();
+    };
+
     var previewScale = 0.4;
     function renderPreview() {
       var n = st.clips.length;
+      updatePlayerUI();
       var f = frameInfo();
       var availW = Math.max(160, (stageEl.clientWidth || 440) - 20);
       var maxH = Math.max(180, Math.round((window.innerHeight || 700) * 0.46));
@@ -168,6 +373,7 @@
         html += '<div class="sk-xc-cell" data-inst="' + inst.instId + '" style="left:' + pct(pz.x / f.W) + ';top:' + pct(pz.y / f.H) +
           ';width:' + pct(pz.w / f.W) + ';height:' + pct(pz.h / f.H) + '">' +
           '<img src="' + esc(p.preview_url || '') + '" alt="" draggable="false">' +
+          (pv.state !== 'off' ? '<video data-v muted playsinline preload="auto"></video>' : '') +
           '<span class="sk-xc-num">' + (st.format === 'serial' ? (st.clips.indexOf(inst) + 1) + ' of ' + n : (i + 1)) + '</span>';
         if (st.labelsOn) {
           var built = buildLabelFor(p, st.overrides[inst.instId], pz.w, pz.h);
@@ -188,6 +394,7 @@
       renderFilm();
       applyChipPos();
       hlRow(st.expanded);
+      if (pv.state !== 'off') attachPreview();
     }
     // 3x3 position picker: the nine snap points as buttons. Highlights the
     // one in use; a dragged-to custom position leaves all nine unlit.
@@ -327,10 +534,11 @@
       parts.push('<span class="id">#' + esc(String(p.id)) + '</span>');
       return parts.join(' &middot; ');
     }
+    function compactTime(t) { return formatTimeFine(t).replace(/\.?0+$/, ''); } // 0:01.375, 0:02.5, 0:03
     function badgeText(inst) {
       var parts = [];
       var tr = st.trims[inst.instId];
-      if (tr) parts.push(formatTimeInput(tr.start) + '–' + formatTimeInput(tr.end));
+      if (tr) parts.push(compactTime(tr.start) + '–' + compactTime(tr.end));
       if (st.overrides[inst.instId]) parts.push('own label');
       return parts.join(' · ');
     }
@@ -361,9 +569,9 @@
           (open
             ? '<div class="sk-xc-edit">' +
                 '<div class="sk-xc-field"><span class="k">Trim</span>' +
-                  '<input class="sk-input" data-s placeholder="0:00" value="' + (st.trims[id] ? esc(formatTimeInput(st.trims[id].start)) : '') + '">' +
+                  '<input class="sk-input" data-s placeholder="0:00.000" value="' + (st.trims[id] ? esc(formatTimeFine(st.trims[id].start)) : '') + '">' +
                   '<span class="dash">&ndash;</span>' +
-                  '<input class="sk-input" data-e placeholder="end" value="' + (st.trims[id] ? esc(formatTimeInput(st.trims[id].end)) : '') + '">' +
+                  '<input class="sk-input" data-e placeholder="end" value="' + (st.trims[id] ? esc(formatTimeFine(st.trims[id].end)) : '') + '">' +
                   '<button class="sk-nav-btn" data-pick type="button" title="open the clip, mark a range, send it back here">Pick in video</button>' +
                   (st.trims[id] ? '<span class="sk-close" data-cleartrim title="clear trim">&times;</span>' : '') +
                 '</div>' +
@@ -393,23 +601,30 @@
 
         if (!open) return;
         var sEl = row.querySelector('[data-s]'), eEl = row.querySelector('[data-e]');
-        if (!st.trims[id]) clipDuration(p).then(function (d) { if (d > 0) eEl.placeholder = 'end (' + formatTimeInput(d) + ')'; });
+        if (!st.trims[id]) clipDuration(p).then(function (d) { if (d > 0) eEl.placeholder = 'end (' + formatTimeFine(d) + ')'; });
+        // A field left as it was shown keeps the exact stored time; only a field that was typed in is re-read.
+        var shownS = sEl.value, shownE = eEl.value, was = st.trims[id];
         function commitTrim() {
-          var a = parseTimeInput(sEl.value), b = parseTimeInput(eEl.value);
+          var a = was && sEl.value === shownS ? was.start : parseTimeInput(sEl.value);
+          var b = was && eEl.value === shownE ? was.end : parseTimeInput(eEl.value);
           if (a == null && b == null) delete st.trims[id];
           else {
             a = a || 0;
             if (b == null || b <= a) delete st.trims[id]; else st.trims[id] = { start: a, end: b };
           }
           row.querySelector('[data-badge]').textContent = badgeText(inst);
+          was = st.trims[id]; shownS = sEl.value; shownE = eEl.value;
+          renderPreview();
         }
         sEl.onchange = commitTrim;
         eEl.onchange = commitTrim;
         row.querySelector('[data-pick]').onclick = function () {
+          stopPreview();
           openVideoModal(p, function (start, end) {
             st.trims[id] = { start: start, end: end };
             renderList();
-          });
+            renderPreview();
+          }, st.trims[id]);
         };
         var clr = row.querySelector('[data-cleartrim]');
         if (clr) clr.onclick = function () { delete st.trims[id]; renderList(); };
@@ -462,8 +677,6 @@
     };
 
     // ---------- local video files ----------
-    var localPosts = [];
-    var exported = false;
     var localMsgTimer = null;
     function localMsg(text) {
       var el = $('#xc-localmsg');
@@ -479,7 +692,6 @@
         if (!isLocalVideoFile(f)) { notVideo++; continue; }
         if (f.size > LOCAL_MAX_BYTES) { tooBig++; continue; }
         var post = makeLocalPost(f);
-        localPosts.push(post);
         st.clips.push(mk(post));
         added++;
         (function (po) {
@@ -845,15 +1057,26 @@
       document.removeEventListener('pointerup', onDragEnd, true);
       document.removeEventListener('pointercancel', onDragEnd, true);
       if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
-      // Local files stay readable after an export starts (it reads them later); if the window
-      // is simply cancelled, let the browser free them.
-      if (!exported) localPosts.forEach(function (po) { URL.revokeObjectURL(po.file_url); });
+      stopPreview(true);
+      saveMemory();
+      // Local files are deliberately not released here: an export reads them after the window is gone,
+      // and reopening the window shows them again. "Start over" releases them.
+    }
+    function saveMemory() {
+      var known = {};
+      videoPosts.forEach(function (p) { known[p.id] = true; });
+      composerMemory[memKey] = { st: st, clips: st.clips.slice(), known: known, nextInst: nextInst };
     }
     function onKey(e) {
-      if (e.key !== 'Escape') return;
       var all = document.querySelectorAll('.sk-media-backdrop');
-      if (all[all.length - 1] !== backdrop) return; // a clip viewer is open on top; let it handle Esc
-      close();
+      if (all[all.length - 1] !== backdrop) return; // a clip viewer is open on top; let it handle keys
+      if (e.key === 'Escape') { close(); return; }
+      if (e.key === ' ' || e.code === 'Space') {
+        var tag = e.target && e.target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+        e.preventDefault();
+        togglePreview();
+      }
     }
     var resizeTimer = null;
     function onResize() {
@@ -865,6 +1088,14 @@
 
     var closers = backdrop.querySelectorAll('[data-close]');
     for (var ci = 0; ci < closers.length; ci++) closers[ci].onclick = close;
+
+    $('#xc-reset').onclick = function () {
+      if (!confirm('Start over? This clears the order, trims, labels, music and local clips set up for this pool.')) return;
+      st.clips.forEach(function (c) { if (c.post.local) URL.revokeObjectURL(c.post.file_url); });
+      close();
+      delete composerMemory[memKey];
+      openExportComposer(pool, videoPosts, onStart);
+    };
 
     $('#xc-go').onclick = function () {
       if (st.clips.length < 2) return;
@@ -882,7 +1113,6 @@
         musicLoop: st.musicLoop,
         labelPos: { fx: st.labelPos.fx, fy: st.labelPos.fy }
       };
-      exported = true;
       close();
       onStart(cfg);
     };
@@ -890,6 +1120,7 @@
     document.body.appendChild(backdrop);
     renderAll();
     renderPreview(); // second pass: the first measured the stage before it was in the page
+    if (restored) localMsg('Picked up where you left off. Start over (bottom) clears it.');
     // Animator names come from the site's tag types; once they arrive the
     // list names and label previews fill in.
     ensureTagTypes().then(function () { tagsReady = true; if (backdrop.parentNode) renderAll(); });

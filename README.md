@@ -50,12 +50,15 @@ Open `install.html` directly from this repository. Note: viewing it on github.co
 *Export Clips* on a pool opens the **Export Composer**, one window where the export is built by looking at it:
 
 - **Live preview** of the real result: the actual thumbnails in their cells, numbered, with each clip's label drawn where it will land.
+- **Play preview** — the *Play preview* button under the preview plays the result as it will export: every clip in its cell at once (or one after another in Back to back), each inside its trim range, with the labels on top. It follows the export's timeline — as long as the longest clip, shorter clips replaying or holding their last frame as set — and loops. Click the bar to jump, Space plays and pauses, and any change (trim, order, layout) shows up in it straight away. Muted, and synced closely rather than frame-exactly; the cuts themselves are the real ones.
 - **Drag to rearrange** — drag clips directly in the preview; the others slide aside live. The same drag works in the clip list, and in Back to back mode a filmstrip under the frame does the job. All views stay in sync. Keyboard: focus a row's grip and press Up/Down.
 - **Layout** — *Grid* (auto-sized to the clip count, short last row centred) or *Back to back* (clips play one after another); landscape or portrait; optionally feature the first clip larger above the rest.
 - **Shorter clips** (grid) — replay until the longest clip ends, or hold the last frame.
 - **Labels** — print each clip's credited animator names on it, as outlined text or on a translucent box. Position with the 3×3 picker, or drag the label in the preview to any spot. Type custom text on any clip to replace its names.
-- **Per clip** (click a row) — trim range (type it, or *Pick in video* to mark it in the viewer), custom label text, **Duplicate** (show a clip again, e.g. with a different segment), **Remove**. *+ Add clip* brings back anything left out. The default is the first 9 video clips; more gets slow and memory-heavy.
+- **Per clip** (click a row) — trim range (type it to the millisecond, e.g. `0:01.375`, or *Pick in video* to mark exact frames in the viewer; times are kept exactly as set and the export cuts there by re-encoding; *Pick in video* reopens on the range you set, parks on its first frame, and *Play range* loops just that range), custom label text, **Duplicate** (show a clip again, e.g. with a different segment), **Remove**. *+ Add clip* brings back anything left out. The default is the first 9 video clips; more gets slow and memory-heavy.
+- **Local clips** — *+ Local clips* (or drop video files on the list) adds videos from your computer next to the booru clips, e.g. footage that isn't on the booru. They behave like any other row: drag to reorder, trim, custom label, duplicate, remove. Their thumbnails come from the file itself; they carry no credits, so a label is whatever you type. Files are used as they are (up to 500 MB each, held in browser memory like the rest of the export), are never uploaded or saved, and aren't added to pools. Like booru clips, their own sound isn't used — add music instead.
 - **Music** — add up to 5 audio files (click, or drop them on the Music row). Played back to back from the start, cut to the video's length; play once or loop. Sakugabooru clips carry no audio, so this is the only sound in an export.
+- **Picks up where you left off** — closing the window or finishing an export doesn't throw the setup away: opening *Export Clips* on that pool again restores the order, trims, labels, layout, music and any local clips, for as long as the page stays open (clips added to the pool since are appended). *Start over* (bottom of the window) clears it. A reload of the booru page clears it too, and local files have to be added again.
 - **Progress** — a progress bar tracks fetching, trimming and encoding.
 - **Result** — opens in a viewer with frame stepping, optional trim of the finished export, and the same format / size / quality options (MP4, GIF, or APNG) as single clips. Booru clips are 480p, so sizes offered are Source, 480p, 360p and 240p.
 
@@ -89,7 +92,7 @@ All modules are parts of **one closure** (they share scope, no imports), joined 
 | `18-grid-export` | `performGridExport`, split into `computeFrame`, `loadGridInputs`, `buildGridFilterGraph` (pure), `prepareMusicTrack`, `cleanupGridFiles` |
 | `19`–`22` | export result window, comments, clip viewer, cards and search results |
 | `23`–`25` | stats, shows, pools tabs |
-| `26`–`28` | composer markup/helpers, composer, pool detail |
+| `26`–`28` | local clips (picked files → clip objects), export composer, pool detail |
 | `29-boot`, `99-tail` | start-up from the current booru page, closing `})();` |
 
 ## Notes
@@ -109,6 +112,8 @@ All modules are parts of **one closure** (they share scope, no imports), joined 
 
 ## Changelog
 
+- **Export: exact trims, play-before-export, resume.** Trim fields and marks now show and keep milliseconds (they used to show whole seconds, so editing one field could round the other); *Pick in video* reopens on the existing range and can loop it; a *Play preview* in the composer plays the whole result before exporting; and reopening Export on a pool restores the last setup (*Start over* clears it). The window's Cancel button is now *Close*, since closing no longer discards anything.
+- **Local clips in exports.** The Export Composer has a *+ Local clips* button (and accepts dropped video files) to add videos from your computer alongside the booru clips; they can be ordered, trimmed, labelled and exported like the rest. A pool with a single clip can now be opened in the composer so local clips can be added to it.
 - **Viewer top bar aligned; booru links in the booru's colour.** "view post", Copy Link and Add to Pool now share one size and baseline (they were mismatched because one was a link and the others weren't). Links that open the booru or another site — view post, source, View on site, links in comments — use the booru's own link red (`#ee8887`, hover lighter); the panel's own actions stay amber.
 - **Links keep their look on the live site.** "← back to previous search" (and "back to episode list") sat in a box its text didn't fit and showed in the site's red link colour; "reset", "view post" and "View on site" had the same problem. They now keep the panel's own colours, size and no underline whatever the site's stylesheet says.
 - **Card info popup is now a side panel.** The ⓘ badge on a result opens the clip's credits (score, rating, source, animator, tags) in a panel to the left of the Enhancer panel, styled like the credits panel in the clip viewer: sized to its content, chips wrap, no horizontal scrollbar, and it never covers the results. If there's no room on the left it opens on the right. Clicking the badge again, Esc, or clicking elsewhere closes it; clicking a tag still searches it.
