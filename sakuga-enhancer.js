@@ -363,7 +363,9 @@
     // live preview player
     '.sk-xc-box .sk-xc-cell video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;max-height:none;',
     'background:#000;pointer-events:none;}',
-    '.sk-xc-player{display:none;align-items:center;gap:10px;margin:8px 0 0;}',
+    '.sk-xc-player{display:none;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:8px 0 0;}',
+    '.sk-xc-frames{flex:1 0 100%;display:flex;align-items:center;gap:4px;}',
+    '.sk-xc-fcount{flex:1;text-align:center;font:12px "Courier New",monospace;color:' + C.amber + ';}',
     '.sk-xc-bar{flex:1;height:14px;display:flex;align-items:center;cursor:pointer;',
     'background:linear-gradient(' + C.line + ',' + C.line + ') center/100% 4px no-repeat;}',
     '.sk-xc-bar i{display:block;height:4px;width:0;background:' + C.amber + ';}',
@@ -4955,6 +4957,15 @@
               '<button class="sk-nav-btn" id="xc-play" type="button" title="play the result as it will export (muted preview; Space also plays and pauses)">&#9654; Play preview</button>' +
               '<div class="sk-xc-bar" id="xc-bar" title="click to jump"><i id="xc-barfill"></i></div>' +
               '<span class="sk-xc-time" id="xc-time"></span>' +
+              '<div class="sk-xc-frames" id="xc-frames">' +
+                '<button class="sk-frame-btn" data-step="-24" type="button" title="back 1 second (24 frames)">&laquo;</button>' +
+                '<button class="sk-frame-btn" data-step="-10" type="button" title="back 10 frames (Shift + &larr;)">&lsaquo;&lsaquo;</button>' +
+                '<button class="sk-frame-btn" data-step="-1" type="button" title="previous frame ( , or &larr; )">&lsaquo;</button>' +
+                '<span class="sk-xc-fcount" id="xc-fcount" title="frame of the exported video (24 frames a second)"></span>' +
+                '<button class="sk-frame-btn" data-step="1" type="button" title="next frame ( . or &rarr; )">&rsaquo;</button>' +
+                '<button class="sk-frame-btn" data-step="10" type="button" title="forward 10 frames (Shift + &rarr;)">&rsaquo;&rsaquo;</button>' +
+                '<button class="sk-frame-btn" data-step="24" type="button" title="forward 1 second (24 frames)">&raquo;</button>' +
+              '</div>' +
             '</div>' +
             '<div class="sk-xc-film" id="xc-film" style="display:none"></div>' +
             '<div class="sk-xc-hint" id="xc-hint"></div>' +
@@ -5095,6 +5106,8 @@
     // timeline the export uses — in Grid mode the whole thing lasts as long as the longest clip, and shorter
     // ones replay or hold their last frame per the setting — and loops. It's a muted preview: the browser
     // plays the clips directly, so sync is close rather than frame-exact, but the cuts are the real ones.
+    var EXPORT_FPS = 24; // the export's frame rate (performGridExport's fps=24), so a step here is a step in the result
+    var SEEK_EPS = 0.01; // paused seeks aim just inside the frame so rounding can't land on the one before
     var pv = { state: 'off', token: 0, raf: 0, t: 0, t0: 0, L: 0, spans: [], cum: [], jobs: [], idx: 0 };
 
     function spanFor(inst) {
@@ -5113,12 +5126,14 @@
       var L = pv.L || 0;
       $('#xc-barfill').style.width = (L > 0 ? Math.min(100, pv.t / L * 100) : 0) + '%';
       $('#xc-time').textContent = pv.state === 'off' ? '' : formatVideoTime(pv.t) + ' / ' + formatVideoTime(L);
+      $('#xc-fcount').textContent = pv.state === 'off' ? '' : (Math.round(pv.t * EXPORT_FPS) + 1) + ' / ' + Math.max(1, Math.round(L * EXPORT_FPS));
     }
     function syncVideo(v, desired, play) {
       if (v.readyState < 1) return;
       if (!play) {
         if (!v.paused) v.pause();
-        if (Math.abs(v.currentTime - desired) > 0.02) v.currentTime = desired;
+        var aim = desired + SEEK_EPS;
+        if (Math.abs(v.currentTime - aim) > 0.004) v.currentTime = aim;
         return;
       }
       if (v.paused) { var pr = v.play(); if (pr && pr.catch) pr.catch(function () { /* autoplay refused: stays on the poster */ }); }
@@ -5236,6 +5251,37 @@
         renderPreview();
       }
     }
+    // Frame by frame, in the frames of the exported video: pauses, then moves the whole timeline by n frames
+    // (every clip in its cell, or the current one in Back to back). Stops at the last frame rather than wrapping.
+    function stepPreview(n) {
+      if (!st.clips.length) return;
+      var wasOff = pv.state === 'off';
+      if (pv.state === 'playing') {
+        if (pv.raf) cancelAnimationFrame(pv.raf);
+        pv.raf = 0;
+        pv.jobs.forEach(function (j) { j.v.pause(); });
+      }
+      pv.state = 'paused';
+      var target = pv.t + n / EXPORT_FPS;
+      if (wasOff) {
+        pv.t = Math.max(0, n > 0 ? n / EXPORT_FPS : 0); // first step from rest: begin at the start
+        renderPreview(); // builds the videos; attachPreview seeks them to pv.t, paused
+        return;
+      }
+      var last = Math.max(0, pv.L - 1 / EXPORT_FPS);
+      pv.t = Math.max(0, Math.min(last, target));
+      if (st.format === 'serial') {
+        var k = 0;
+        for (var i = 0; i < pv.cum.length; i++) if (pv.t >= pv.cum[i]) k = i;
+        if (k !== pv.idx) { st.focus = st.clips[k].instId; renderPreview(); return; }
+      }
+      driveVideos(pv.t, false);
+      updatePlayerUI();
+    }
+    $('#xc-frames').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('[data-step]') : null;
+      if (b) stepPreview(parseInt(b.getAttribute('data-step'), 10));
+    });
     $('#xc-play').onclick = togglePreview;
     $('#xc-bar').onclick = function (e) {
       if (pv.state === 'off' || !(pv.L > 0)) return;
@@ -5975,11 +6021,18 @@
       var all = document.querySelectorAll('.sk-media-backdrop');
       if (all[all.length - 1] !== backdrop) return; // a clip viewer is open on top; let it handle keys
       if (e.key === 'Escape') { close(); return; }
+      var tag = e.target && e.target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === ' ' || e.code === 'Space') {
-        var tag = e.target && e.target.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+        if (tag === 'BUTTON' || (e.target.hasAttribute && e.target.hasAttribute('tabindex'))) return; // those handle Space themselves
         e.preventDefault();
         togglePreview();
+      } else if (e.key === ',' || e.key === '.') {
+        e.preventDefault();
+        stepPreview(e.key === ',' ? -1 : 1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepPreview((e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1));
       }
     }
     var resizeTimer = null;

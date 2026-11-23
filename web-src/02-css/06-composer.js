@@ -45,7 +45,9 @@
     // live preview player
     '.sk-xc-box .sk-xc-cell video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;max-height:none;',
     'background:#000;pointer-events:none;}',
-    '.sk-xc-player{display:none;align-items:center;gap:10px;margin:8px 0 0;}',
+    '.sk-xc-player{display:none;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:8px 0 0;}',
+    '.sk-xc-frames{flex:1 0 100%;display:flex;align-items:center;gap:4px;}',
+    '.sk-xc-fcount{flex:1;text-align:center;font:12px "Courier New",monospace;color:' + C.amber + ';}',
     '.sk-xc-bar{flex:1;height:14px;display:flex;align-items:center;cursor:pointer;',
     'background:linear-gradient(' + C.line + ',' + C.line + ') center/100% 4px no-repeat;}',
     '.sk-xc-bar i{display:block;height:4px;width:0;background:' + C.amber + ';}',
