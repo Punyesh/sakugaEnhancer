@@ -178,6 +178,9 @@
       searchState.tags = [sync.artistTag];
       renderChips();
       runSearch();
+    // Nothing searched yet: say so rather than leave an empty-looking panel.
+    } else if (!searchCache) {
+      view.querySelector('#sk-results').innerHTML = '<div class="sk-empty">Add a tag above and press Enter to search.</div>';
     }
   }
 

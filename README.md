@@ -13,7 +13,7 @@ An Android port lives at [Punyesh/sakugaEnhancerApp](https://github.com/Punyesh/
 
 Drag the bookmarklet on that page to your bookmarks bar. It is a loader that fetches the current script from this repository's Pages URL on each click, so updates require only a push to `main`.
 
-Navigate to sakugabooru.com and click the bookmark to launch. If you launch it from a post page, that post's tags are already loaded as search chips; from a search page, that page's search (and sort) is carried over and run.
+Navigate to sakugabooru.com and click the bookmark to launch. If you launch it from a post page, that post's animator, show and character tags are loaded as search chips and searched, so it opens on related clips; from a search page, that page's search (and sort) is carried over and run.
 
 <details>
 <summary>Local alternative (if the link above is unavailable)</summary>
@@ -112,6 +112,7 @@ All modules are parts of **one closure** (they share scope, no imports), joined 
 
 ## Changelog
 
+- **Opening the extension over a clip no longer looks blank.** On a post page it used to load all of the post's tags as search chips (16 for a typical clip) and search nothing, leaving an empty panel — and wait for the tag dictionary to download first. It now reads the animator, show and character tags straight from the page's tag sidebar (at most 6), puts them in the search box and searches straight away, so the panel opens on related clips. A panel with nothing searched yet shows a one-line hint instead of empty space.
 - **Frame controls in the export preview.** Step the play preview frame by frame (and by 10 frames or a second), in the exported video's own 24 fps frames, with a frame counter; `,` `.` and the arrow keys work too.
 - **Export: exact trims, play-before-export, resume.** Trim fields and marks now show and keep milliseconds (they used to show whole seconds, so editing one field could round the other); *Pick in video* reopens on the existing range and can loop it; a *Play preview* in the composer plays the whole result before exporting; and reopening Export on a pool restores the last setup (*Start over* clears it). The window's Cancel button is now *Close*, since closing no longer discards anything.
 - **Local clips in exports.** The Export Composer has a *+ Local clips* button (and accepts dropped video files) to add videos from your computer alongside the booru clips; they can be ordered, trimmed, labelled and exported like the rest. A pool with a single clip can now be opened in the composer so local clips can be added to it.
